@@ -28,12 +28,12 @@ $('#preview-cleanup').addEventListener('click', async event => {
       const keeperLabel = node('label', '保留这一份'); const keeper = node('select'); keeper.className = 'keeper-select';
       for (const tab of bucket.tabs || []) {
         const states = [tab.pinned ? '固定' : '', tab.audible ? '发声' : '', tab.active ? '活跃' : ''].filter(Boolean).join(' / ');
-        const option = node('option', `窗口 ${tab.windowId} · ${tab.title || tab.url}${states ? ` · ${states}` : ''}`); option.value = String(tab.id); keeper.append(option);
+        const option = node('option', `窗口 ${tab.windowId} · ${tab.title || tab.url}${bucket.reason === 'ignored-parameters' ? ` · 标签 ${tab.id}` : ''}${states ? ` · ${states}` : ''}`); option.value = String(tab.id); keeper.append(option);
       }
       keeper.value = String(bucket.keeperId ?? bucket.tabs?.[0]?.id); keeperLabel.append(keeper); section.append(keeperLabel);
-      section.append(node('p', ({ 'exact-url': '这些页面的完整网址一致。', 'ignored-parameters': '按已保存规则忽略指定参数后，这些页面的网址一致。' })[bucket.reason] || '默认优先保留正在使用、固定、发声或最近访问的页面。', 'small muted'));
+      section.append(node('p', ({ 'exact-url': '这些页面的完整网址一致。', 'ignored-parameters': '按已保存规则忽略查询参数后，这些页面的网址一致。' })[bucket.reason] || '默认优先保留正在使用、固定、发声或最近访问的页面。', 'small muted'));
       const details = node('details'); details.append(node('summary', `查看 ${bucket.tabs?.length || 0} 份页面`));
-      const list = node('ul'); for (const tab of bucket.tabs || []) list.append(node('li', `窗口 ${tab.windowId} / 标签 ${tab.id}：${tab.title || tab.url}`)); details.append(list); section.append(details); box.append(section);
+      const list = node('ul'); for (const tab of bucket.tabs || []) list.append(node('li', `窗口 ${tab.windowId} / 标签 ${tab.id}：${tab.title || tab.url}${tab.title && bucket.reason === 'ignored-parameters' ? ` · ${tab.url}` : ''}`)); details.append(list); section.append(details); box.append(section);
     }
     const count = response.buckets?.length || 0; $('#execute-cleanup').disabled = !count;
     $('#cleanup-status').textContent = count ? `发现 ${count} 组重复页面。可调整保留项，再执行清理。` : '当前范围没有可清理的重复页面。';

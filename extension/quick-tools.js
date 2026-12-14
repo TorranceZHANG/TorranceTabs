@@ -1,4 +1,4 @@
-import { canonicalUrl } from './url-identity.js';
+import { cleanupKey } from './url-identity.js';
 
 export async function initializeQuickTools(setIdentity) {
   const $ = value => document.querySelector(value);
@@ -40,8 +40,16 @@ export async function initializeQuickTools(setIdentity) {
     $('#quick-undo').textContent = available ? `恢复清理记录（${available}）` : '暂无可恢复的清理记录';
     const rules = data.library.dedupRules;
     const { duplicateAllowlist = [] } = await chrome.storage.local.get({ duplicateAllowlist: [] });
-    setIdentity(url => { try { return duplicateAllowlist.includes(new URL(url).origin) ? null : canonicalUrl(url, rules); } catch { return null; } });
+    const groups = await chrome.tabGroups.query({});
+    if (generation !== loadGeneration) return;
+    const byId = new Map(groups.map(group => [group.id, group]));
+    setIdentity((url, tab) => cleanupKey(tab, rules, byId, duplicateAllowlist));
   }
+  const refreshGroups = () => refresh().catch(error => say(error.message));
+  chrome.tabGroups.onUpdated.addListener(refreshGroups);
+  chrome.tabGroups.onCreated.addListener(refreshGroups);
+  chrome.tabGroups.onRemoved.addListener(refreshGroups);
+  chrome.tabs.onUpdated.addListener((id, change) => { if ('groupId' in change) refreshGroups(); });
   bind($('#open-tools'), () => tools());
   bind($('#undo-details'), () => tools('#recovery'));
   bind($('#quick-undo'), async () => {

@@ -125,3 +125,29 @@ test('旧readingList长标题可读取保留，但导出超出现行schema时明
   assert.equal((await store.getLibrary()).revision, 3);
   await assert.rejects(store.exportConfig(), /标题无效/);
 });
+
+test('合并备份保留隐式完整模式，覆盖导入和导出保留全局与网站覆盖', async () => {
+  const { store } = fixture();
+  const input = await store.exportConfig();
+  input.dedupRules = [{ origin: '*', mode: 'all', ignoreParams: [] },
+    { origin: 'https://id.test', mode: 'full', ignoreParams: [] }];
+  const merged = await store.previewConfig(input, 'merge');
+  assert.ok(merged.conflicts.some(item => item.section === 'dedupRules' && item.key === '*'));
+  await store.importConfig(merged.token, input);
+  assert.equal((await store.getLibrary()).dedupRules.some(item => item.origin === '*'), false);
+  const replace = await store.previewConfig(input, 'replace');
+  await store.importConfig(replace.token, input);
+  assert.deepEqual((await store.exportConfig()).dedupRules, input.dedupRules);
+});
+
+test('组规则备份合并保留同名本机规则及其他组', async () => {
+  const { store, data } = fixture();
+  const local = { group: 'Work', mode: 'full', ignoreParams: [] };
+  data.library.dedupRules.push(local);
+  const input = await store.exportConfig();
+  const other = { group: 'Other', mode: 'all', ignoreParams: [] };
+  input.dedupRules = [{ ...local, mode: 'all' }, other];
+  const merged = await store.previewConfig(input, 'merge');
+  await store.importConfig(merged.token, input);
+  assert.deepEqual((await store.exportConfig()).dedupRules.filter(rule => rule.group), [local, other]);
+});

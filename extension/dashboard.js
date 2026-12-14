@@ -1,5 +1,5 @@
 import { DEFAULT_SETTINGS, validateSettings } from './rules.js';
-import { canonicalUrl, normalizeDedupRules } from './url-identity.js';
+import { cleanupKey, duplicateKey, normalizeDedupRules } from './url-identity.js';
 import { buildSearchEntries, searchEntries } from './search.js';
 
 const SETTINGS_KEY = 'settings';
@@ -113,7 +113,7 @@ function groupVisibleTabs(query) {
     const group = allGroups.find(group => group.id === tab.groupId);
     const bucket = mode === 'window' ? `窗口 ${tab.windowId}` : mode === 'group'
       ? `窗口 ${tab.windowId} / ${group?.title || '未分组'}` : tab.hostname;
-    const key = `${bucket}\n${canonicalUrl(tab.url, dedupRules)}`;
+    const key = `${bucket}\n${duplicateKey(tab.url, dedupRules, group?.title)}`;
     let entry = urls.get(key);
     if (!entry) {
       entry = { url: tab.url, hostname: bucket, tabs: [] };
@@ -276,7 +276,11 @@ function renderReadingList() {
 
 function countExtraDuplicates() {
   const urlCounts = new Map();
-  allTabs.forEach((tab) => { const key = allowlist.includes(new URL(tab.url).origin) ? null : canonicalUrl(tab.url, dedupRules); if (key) urlCounts.set(key, (urlCounts.get(key) ?? 0) + 1); });
+  const groups = new Map(allGroups.map(group => [group.id, group]));
+  for (const tab of allTabs) {
+    const key = cleanupKey(tab, dedupRules, groups, allowlist);
+    if (key) urlCounts.set(key, (urlCounts.get(key) ?? 0) + 1);
+  }
   return [...urlCounts.values()].reduce((sum, count) => sum + Math.max(0, count - 1), 0);
 }
 
