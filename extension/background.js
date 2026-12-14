@@ -149,7 +149,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   };
   else if (['SAVE_READING_ITEM', 'REMOVE_READING_ITEM'].includes(message.type)) {
     task = async () => ({ readingList: await updateReadingList(message) });
-  } else if (message.type === 'SAVE_SETTINGS') task = async () => ({ settings: await store.saveSettings(message.settings) });
+  } else if (message.type === 'SAVE_SETTINGS') task = async () => ({ settings: await store.saveSettings(message.settings, message.groupEdit) });
   else if (message.type === 'DUPLICATE_PROMPT_SET_ENABLED') task = async () => ({ settings: await store.setDuplicatePromptEnabled(message.enabled) });
   else if (message.type === 'LIBRARY_GET') task = () => library.get();
   else if (message.type === 'LIBRARY_SAVE') task = async () => ({ library: await store.saveLibrary(message) });

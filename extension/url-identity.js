@@ -101,3 +101,22 @@ export function sameUrlIdentity(left, right, rules = []) {
   const a = canonicalUrl(left, rules);
   return a !== null && a === canonicalUrl(right, rules);
 }
+
+// Inheritance removes the named override. A renamed or deleted prefix may
+// still have open tabs in its former group, so preserve unlisted names.
+export function mergeGroupRules(rules, settings, overrides) {
+  const names = new Set(settings.rules.map(rule => rule.group));
+  const byName = new Map(normalizeDedupRules(overrides).map(rule => [rule.group, rule]));
+  for (const name of byName.keys()) {
+    if (!names.has(name)) throw Error('只能编辑表单中的标签组去重规则。');
+  }
+  const next = [];
+  for (const rule of rules) {
+    if (!names.has(rule.group)) next.push(rule);
+    else if (byName.has(rule.group)) {
+      next.push(byName.get(rule.group));
+      byName.delete(rule.group);
+    }
+  }
+  return normalizeDedupRules([...next, ...byName.values()]);
+}

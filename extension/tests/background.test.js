@@ -262,3 +262,18 @@ test('点击清理和快捷键都读取已保存的全局模式，提醒关闭�
   await settle();
   assert.deepEqual(state.calls.filter(call => call.type === 'remove').map(call => call.id), [2, 3]);
 });
+
+test('分组设置的去重选项通过后台和前缀一次写入', async t => {
+  const { state, api } = await fixture(t);
+  const { settings } = await api.storage.local.get(null);
+  const overrides = [{ group: '工作', mode: 'custom', ignoreParams: ['spm'] }];
+  const groupEdit = { baseSettings: settings, baseGroups: [], overrides };
+  const result = await new Promise(resolve => api.runtime.onMessage.emit(
+    { type: 'SAVE_SETTINGS', settings, groupEdit },
+    { id: 'integration', url: 'chrome-extension://integration/settings.html' }, resolve));
+  assert.equal(result.ok, true);
+  const writes = state.calls.filter(call => call.type === 'local-set');
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].values.settings.rules[0].group, '工作');
+  assert.deepEqual(writes[0].values.library.dedupRules, overrides);
+});
