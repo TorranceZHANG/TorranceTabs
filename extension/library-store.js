@@ -1,7 +1,7 @@
 import { DEFAULT_SETTINGS, validateSettings } from './rules.js';
 import { DEFAULT_LIBRARY, validateBackup, validateDuplicateAllowlist, validateExistingReading, validateFavorites, validateLibrary,
   validateStoredReading, validateWorkspace, validateWorkspaceHistory, validateAutoSnapshots, validateSnapshotConfig } from './library-schema.js';
-import { normalizeDedupRules } from './url-identity.js';
+import { mergeGroupRules, normalizeDedupRules, ruleScope } from './url-identity.js';
 import { DEFAULT_PREFERENCES, validatePreferences } from './preferences.js';
 
 const TOKEN_TTL = 5 * 60 * 1000;
@@ -166,14 +166,16 @@ function conflictsAndMerge(current, incoming, mode) {
       }
       return next;
     });
-    const rules = new Map(current.library.dedupRules.map(item => [item.origin, item]));
+    const rules = new Map(current.library.dedupRules.map(item => [ruleScope(item), item]));
     for (const item of incoming.dedupRules) {
-      const before = rules.get(item.origin);
+      // Missing global mode means full comparison, not permission to broaden it.
+      const before = rules.get(ruleScope(item)) || (item.origin === '*'
+        ? { origin: '*', mode: 'full', ignoreParams: [] } : undefined);
       if (different(before, item)) {
-        if (before) { conflicts.push({ section: 'dedupRules', key: item.origin, current: before, incoming: item }); continue; }
+        if (before) { conflicts.push({ section: 'dedupRules', key: ruleScope(item), current: before, incoming: item }); continue; }
         summary.dedupRulesChanged += 1;
       }
-      rules.set(item.origin, item);
+      rules.set(ruleScope(item), item);
     }
     dedupRules = [...rules.values()];
     const spaces = new Map(current.library.workspaces.map(item => [item.id, item]));
@@ -241,8 +243,26 @@ export function createLibraryStore(api, enqueue = createLocalWriteQueue(), now =
       return enriched(library);
     });
   }
-  async function saveSettings(settings) {
-    return enqueue(async () => { const valid = validateSettings(settings); await setLocal({ settings: valid }); return valid; });
+  async function saveSettings(settings, groupEdit) {
+    return enqueue(async () => {
+      const valid = validateSettings(settings);
+      const changes = { settings: valid };
+      const current = await localState();
+      if (groupEdit !== undefined) {
+        const library = validateLibrary(current.library);
+        const groups = library.dedupRules.filter(rule => rule.group);
+        if (JSON.stringify(validateSettings(current.settings)) !== JSON.stringify(validateSettings(groupEdit.baseSettings))
+          || JSON.stringify(groups) !== JSON.stringify(normalizeDedupRules(groupEdit.baseGroups))) {
+          throw Error('分组或去重规则已在其他页面更新，请载入外部更改后再保存。');
+        }
+        const dedupRules = mergeGroupRules(library.dedupRules, valid, groupEdit.overrides);
+        if (JSON.stringify(dedupRules) !== JSON.stringify(library.dedupRules)) {
+          changes.library = { ...library, revision: library.revision + 1, dedupRules };
+        }
+      }
+      await setLocal(changes, current);
+      return valid;
+    });
   }
   async function setDuplicatePromptEnabled(enabled) {
     if (typeof enabled !== 'boolean') throw Error('重复页面提醒开关必须为布尔值。');

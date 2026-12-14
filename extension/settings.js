@@ -1,3 +1,4 @@
+import { mergeGroupRules, normalizeDedupRules } from './url-identity.js';
 import {
   COLORS,
   COLOR_LABELS,
@@ -42,19 +43,13 @@ const INLINE_PERMISSION_REQUEST = {
 let dirty = false;
 let saving = false;
 let nextRuleId = 1;
-let externalSettings = null;
+let baseSettings;
+let baseGroups = [];
+const drafts = new Map();
 let pendingSaveSignature = null;
 let inlinePermissionGranted = false;
 let inlinePermissionKnown = false;
 let inlinePermissionBusy = false;
-
-function cloneSettings(settings) {
-  return {
-    enabled: settings.enabled,
-    duplicatePromptEnabled: settings.duplicatePromptEnabled ?? true,
-    rules: settings.rules.map((rule) => ({ ...rule })),
-  };
-}
 
 function signature(value) {
   return JSON.stringify(value);
@@ -134,6 +129,78 @@ function updateColorDot(select) {
   dot.dataset.color = select.value;
 }
 
+function bindGroupEditor(card) {
+  const name = card.querySelector('.rule-group');
+  const mode = card.querySelector('.rule-dedup');
+  const params = card.querySelector('.rule-params');
+  const visibility = () => {
+    card.querySelector('.param-field').hidden = mode.value !== 'custom';
+    card.querySelector('.query-warning').hidden = mode.value !== 'all';
+  };
+  const load = () => {
+    const draft = drafts.get(name.value.trim());
+    mode.value = draft?.mode ?? 'inherit';
+    params.value = draft?.params ?? '';
+    visibility();
+  };
+  const edit = () => {
+    visibility();
+    const group = name.value.trim();
+    if (!group) return;
+    drafts.set(group, { mode: mode.value, params: params.value });
+    for (const peer of rulesList.children) {
+      if (peer !== card && peer.querySelector('.rule-group').value.trim() === group) {
+        peer.dispatchEvent(new Event('groupdraft'));
+      }
+    }
+  };
+  card.addEventListener('groupdraft', load);
+  mode.addEventListener('change', edit);
+  params.addEventListener('input', edit);
+  // Allow choosing a mode before naming a new group. Existing names always
+  // take their own saved policy, including when multiple prefixes share it.
+  let unnamed = !name.value.trim();
+  name.addEventListener('input', () => {
+    const group = name.value.trim();
+    if (unnamed && group && !drafts.has(group) && mode.value !== 'inherit') return;
+    unnamed = !group;
+    load();
+  });
+  name.addEventListener('change', () => {
+    unnamed = false;
+    if (drafts.has(name.value.trim())) load();
+    else edit();
+  });
+  load();
+}
+
+function groupRules(library) {
+  return normalizeDedupRules(library?.dedupRules ?? []).filter(rule => rule.group);
+}
+
+function readGroupEdit() {
+  if (!baseSettings) throw Error('请重新加载设置后再保存。');
+  const overrides = [];
+  const seen = new Set();
+  for (const card of rulesList.children) {
+    const group = card.querySelector('.rule-group').value.trim();
+    const mode = card.querySelector('.rule-dedup').value;
+    if (seen.has(group) || mode === 'inherit') continue;
+    seen.add(group);
+    const saved = baseGroups.find(rule => rule.group === group);
+    if (saved?.mode === mode && (mode !== 'custom'
+      || card.querySelector('.rule-params').value === saved.ignoreParams.join(', '))) {
+      overrides.push(saved);
+      continue;
+    }
+    const ignoreParams = mode === 'custom'
+      ? card.querySelector('.rule-params').value.split(/[,，\s]+/).filter(Boolean) : [];
+    if (mode === 'custom' && !ignoreParams.length) throw Error('请填写“' + group + '”要忽略的参数名。');
+    overrides.push({ group, mode, ignoreParams });
+  }
+  return { baseSettings, baseGroups, overrides: normalizeDedupRules(overrides) };
+}
+
 function createRuleCard(rule = { prefix: '', group: '', color: COLORS[0], enabled: true }) {
   const fragment = ruleTemplate.content.cloneNode(true);
   const card = fragment.querySelector('.rule-card');
@@ -168,11 +235,15 @@ function createRuleCard(rule = { prefix: '', group: '', color: COLORS[0], enable
   groupInput.value = rule.group ?? '';
   colorSelect.value = COLORS.includes(rule.color) ? rule.color : COLORS[0];
   ruleEnabledInput.checked = rule.enabled !== false;
-  const exclusions = document.createElement('label'); exclusions.className = 'field exclusion-field';
-  const caption = document.createElement('span'); caption.textContent = '排除路径（可选，每行一个，以 / 开头）';
-  const paths = document.createElement('textarea'); paths.className = 'rule-exclusions'; paths.rows = 2;
-  paths.placeholder = '/login\n/settings'; paths.value = (rule.excludePaths || []).join('\n');
-  exclusions.append(caption, paths); card.append(exclusions);
+  const paths = card.querySelector('.rule-exclusions');
+  paths.value = (rule.excludePaths || []).join('\n');
+  const countPaths = () => {
+    const count = paths.value.split('\n').filter(path => path.trim()).length;
+    card.querySelector('.path-count').textContent = count ? count + ' 条' : '';
+  };
+  paths.addEventListener('input', countPaths);
+  countPaths();
+  bindGroupEditor(card);
   updateColorDot(colorSelect);
 
   colorSelect.addEventListener('change', () => updateColorDot(colorSelect));
@@ -253,28 +324,41 @@ function updatePreview() {
   }
 }
 
-async function loadSettings() {
+async function loadSettings(external = false) {
   try {
-    const stored = await chrome.storage.local.get(STORAGE_KEY);
-    const settings = validateSettings(stored[STORAGE_KEY] ?? cloneSettings(DEFAULT_SETTINGS));
+    const stored = await chrome.storage.local.get([STORAGE_KEY, 'library']);
+    const settings = validateSettings(stored[STORAGE_KEY] ?? DEFAULT_SETTINGS);
+    const groups = groupRules(stored.library);
+    if (external && (dirty || saving)) {
+      externalNotice.hidden = false;
+      setStatus('分组或去重规则已更新，当前草稿已保留。', 'warning');
+      return;
+    }
+    baseSettings = settings;
+    baseGroups = groups;
+    drafts.clear();
+    for (const rule of groups) drafts.set(rule.group, { mode: rule.mode, params: rule.ignoreParams.join(', ') });
     renderSettings(settings);
+    externalNotice.hidden = true;
     dirty = false;
+    if (external) setStatus('已同步其他页面保存的设置。', 'success');
+    return true;
   } catch (error) {
-    renderSettings(cloneSettings(DEFAULT_SETTINGS));
-    dirty = false;
     setStatus(`读取已保存设置失败：${error.message}`, 'error');
   }
 }
 
 async function persistSettings() {
   const settings = validateSettings(readFormSettings());
-  pendingSaveSignature = signature(settings);
-
+  const groupEdit = readGroupEdit();
+  const next = mergeGroupRules(baseGroups, settings, groupEdit.overrides);
+  pendingSaveSignature = { settings: signature(settings), groups: signature(next) };
   try {
-    const response = await chrome.runtime.sendMessage({ type: 'SAVE_SETTINGS', settings });
+    const response = await chrome.runtime.sendMessage({ type: 'SAVE_SETTINGS', settings, groupEdit });
     if (!response?.ok) throw Error(response?.error || '后台未确认设置已保存，请重试。');
+    baseSettings = settings;
+    baseGroups = next;
     dirty = false;
-    externalSettings = null;
     externalNotice.hidden = true;
     return settings;
   } finally {
@@ -427,31 +511,19 @@ revokeInlinePermissionButton.addEventListener('click', () => {
     });
 });
 
-reloadExternalButton.addEventListener('click', () => {
-  if (!externalSettings || saving) return;
-  renderSettings(externalSettings);
-  externalSettings = null;
-  externalNotice.hidden = true;
-  dirty = false;
-  setStatus('已载入其他页面保存的设置。', 'success');
+reloadExternalButton.addEventListener('click', async () => {
+  if (saving) return;
+  if (await loadSettings()) setStatus('已载入其他页面保存的设置。', 'success');
 });
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
-  if (areaName !== 'local' || !changes[STORAGE_KEY]) return;
-
+  if (areaName !== 'local') return;
   try {
-    const changed = validateSettings(changes[STORAGE_KEY].newValue ?? cloneSettings(DEFAULT_SETTINGS));
-    if (pendingSaveSignature && signature(changed) === pendingSaveSignature) return;
-
-    if (dirty || saving) {
-      externalSettings = changed;
-      externalNotice.hidden = false;
-      setStatus('检测到其他页面保存了新设置；当前未保存编辑已保留。', 'warning');
-      return;
-    }
-
-    renderSettings(changed);
-    setStatus('已同步其他页面保存的设置。', 'success');
+    const settingsChanged = changes.settings && signature(validateSettings(changes.settings.newValue ?? DEFAULT_SETTINGS))
+      !== (pendingSaveSignature?.settings ?? signature(baseSettings));
+    const groupsChanged = changes.library && signature(groupRules(changes.library.newValue))
+      !== (pendingSaveSignature?.groups ?? signature(baseGroups));
+    if (settingsChanged || groupsChanged) void loadSettings(true);
   } catch (error) {
     setStatus(`其他页面写入的设置无效：${error.message}`, 'error');
   }

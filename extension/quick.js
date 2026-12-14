@@ -245,7 +245,7 @@ async function loadTabSnapshot() {
     if (request !== snapshotRequest) return;
     const webTabs = tabs.filter(tab => !tab.incognito && isHttpUrl(tab.url));
     const counts = new Map();
-    webTabs.forEach(tab => { const key = duplicateKey(tab.url); if (key) counts.set(key, (counts.get(key) || 0) + 1); });
+    webTabs.forEach(tab => { const key = duplicateKey(tab.url, tab); if (key) counts.set(key, (counts.get(key) || 0) + 1); });
     const extraDuplicates = [...counts.values()].reduce((total, count) => total + Math.max(0, count - 1), 0);
     tabCount.textContent = String(webTabs.length);
     duplicateCount.textContent = String(extraDuplicates);

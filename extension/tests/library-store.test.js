@@ -125,3 +125,61 @@ test('旧readingList长标题可读取保留，但导出超出现行schema时明
   assert.equal((await store.getLibrary()).revision, 3);
   await assert.rejects(store.exportConfig(), /标题无效/);
 });
+
+test('合并备份保留隐式完整模式，覆盖导入和导出保留全局与网站覆盖', async () => {
+  const { store } = fixture();
+  const input = await store.exportConfig();
+  input.dedupRules = [{ origin: '*', mode: 'all', ignoreParams: [] },
+    { origin: 'https://id.test', mode: 'full', ignoreParams: [] }];
+  const merged = await store.previewConfig(input, 'merge');
+  assert.ok(merged.conflicts.some(item => item.section === 'dedupRules' && item.key === '*'));
+  await store.importConfig(merged.token, input);
+  assert.equal((await store.getLibrary()).dedupRules.some(item => item.origin === '*'), false);
+  const replace = await store.previewConfig(input, 'replace');
+  await store.importConfig(replace.token, input);
+  assert.deepEqual((await store.exportConfig()).dedupRules, input.dedupRules);
+});
+
+test('组规则备份合并保留同名本机规则及其他组', async () => {
+  const { store, data } = fixture();
+  const local = { group: 'Work', mode: 'full', ignoreParams: [] };
+  data.library.dedupRules.push(local);
+  const input = await store.exportConfig();
+  const other = { group: 'Other', mode: 'all', ignoreParams: [] };
+  input.dedupRules = [{ ...local, mode: 'all' }, other];
+  const merged = await store.previewConfig(input, 'merge');
+  await store.importConfig(merged.token, input);
+  assert.deepEqual((await store.exportConfig()).dedupRules.filter(rule => rule.group), [local, other]);
+});
+
+test('一次保存分组和去重，保留其他组、网站与常用入口，允许恢复继承', async () => {
+  const { store, data, sets } = fixture();
+  const manual = { group: 'Manual', mode: 'full', ignoreParams: [] };
+  const work = { group: 'Work', mode: 'all', ignoreParams: [] };
+  data.library.dedupRules.push(manual);
+  const original = structuredClone(data.library);
+  const settings = { enabled: true, rules: [rule('https://a.test/', 'Work'), rule('https://b.test/', 'Work')] };
+  const edit = { baseSettings: data.settings, baseGroups: [manual], overrides: [work] };
+  await store.saveSettings(settings, edit);
+  assert.equal(sets.length, 1);
+  assert.deepEqual(Object.keys(sets[0]).sort(), ['library', 'settings']);
+  assert.deepEqual(data.library, { ...original, revision: 4, dedupRules: [...original.dedupRules, work] });
+  await assert.rejects(store.saveSettings(settings, edit), /其他页面/);
+  await store.saveSettings(settings, { baseSettings: settings, baseGroups: [manual, work], overrides: [] });
+  assert.deepEqual(data.library, { ...original, revision: 5 });
+});
+
+test('工具箱并发改组或非法覆盖拒绝整次写入，无关网站更改保留', async () => {
+  const { store, data, sets } = fixture();
+  const edit = { baseSettings: data.settings, baseGroups: [], overrides: [] };
+  const manual = { group: 'Other', mode: 'all', ignoreParams: [] };
+  data.library.dedupRules.push(manual);
+  await assert.rejects(store.saveSettings(data.settings, edit), /其他页面/);
+  edit.baseGroups = [manual];
+  await assert.rejects(store.saveSettings(data.settings, { ...edit, overrides: [manual] }), /表单/);
+  assert.equal(sets.length, 0);
+  data.library.dedupRules.unshift({ origin: '*', mode: 'all', ignoreParams: [] });
+  await store.saveSettings(data.settings, edit);
+  assert.deepEqual(Object.keys(sets[0]), ['settings']);
+  assert.equal(data.library.dedupRules[0].origin, '*');
+});

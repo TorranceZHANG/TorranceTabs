@@ -351,3 +351,51 @@ test('journal.prepare期间规则或allowlist变化会停止计划并结算记�
     assert.match(settled[0][0][1], /页面仍存在/);
   }
 });
+
+test('主动一键清理与预览执行遵循相同全局及网站模式，保留原始链接和不同片段', async () => {
+  for (const previewFirst of [false, true]) {
+    const { state, api } = fixture([
+      { id: 1, active: true, url: 'https://a.test/doc?spm=1#x' },
+      { id: 2, windowId: 2, url: 'https://a.test/doc?id=2#x' },
+      { id: 3, url: 'https://a.test/doc#y' },
+      { id: 4, url: 'https://id.test/doc?id=1' },
+      { id: 5, url: 'https://id.test/doc?id=2' },
+    ]);
+    let rules = [{ origin: '*', mode: 'all', ignoreParams: [] },
+      { origin: 'https://id.test', mode: 'full', ignoreParams: [] }];
+    const run = createDeduplicator(api, { getRules: async () => rules });
+    if (previewFirst) {
+      const preview = await run.preview({ scope: 'all' });
+      assert.equal(preview.buckets.length, 1);
+      const selections = [{ bucketId: preview.buckets[0].id, keeperId: 1 }];
+      const original = rules;
+      rules = [];
+      await assert.rejects(run({ token: preview.token, selections }), /已经变化/);
+      assert.deepEqual(state.removed, []);
+      rules = original;
+      const next = await run.preview({ scope: 'all' });
+      await run({ token: next.token, selections: [{ bucketId: next.buckets[0].id, keeperId: 1 }] });
+    } else await run();
+    assert.deepEqual(state.removed, [2]);
+    assert.equal(state.tabs.get(1).url, 'https://a.test/doc?spm=1#x');
+  }
+});
+
+test('同名组跨窗口去重，隔离其他组和未分组页面，预览后改名不关闭', async () => {
+  const rules = [{ group: 'Work', mode: 'all', ignoreParams: [] }];
+  const { api, state } = fixture([
+    { id: 1, groupId: 7, active: true, url: 'https://example.com/page?a' },
+    { id: 2, groupId: 8, windowId: 2, url: 'https://example.com/page?b' },
+    { id: 3 }, { id: 4, groupId: 9, url: 'https://example.com/page?c' },
+  ], [{ id: 7, title: 'Work' }, { id: 8, title: 'Work', windowId: 2 }, { id: 9, title: 'Other' }]);
+  const run = createDeduplicator(api, { getRules: async () => rules });
+  const preview = await run.preview();
+  assert.equal(preview.buckets.length, 1);
+  assert.deepEqual(preview.buckets[0].tabs.map(t => t.id), [1, 2]);
+  state.groups.get(8).title = 'Other';
+  await run({ token: preview.token, selections: [{ bucketId: preview.buckets[0].id, keeperId: 1 }] });
+  assert.deepEqual(state.removed, []);
+  state.groups.get(8).title = 'Work';
+  await run();
+  assert.deepEqual(state.removed, [2]);
+});

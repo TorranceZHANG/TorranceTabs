@@ -72,22 +72,30 @@
             <div class="section-heading">
               <div class="section-title-row">
                 <div>
-                  <h2 id="matching-title">按网站设置去重</h2><a href="cleanup.html">查看重复项与例外名单</a>
-                  <p>默认比较完整网址，只忽略明确指定的参数。</p>
+                  <h2 id="matching-title">去重规则</h2><a href="cleanup.html">查看重复项与例外名单</a>
+                  <p>标签组规则优先，其次是网站规则，最后使用全局模式。所有模式都保留 # 片段。</p>
                 </div>
               </div>
               <button id="add-dedup-rule" class="secondary-button" type="button">添加网站</button>
             </div>
+            <div id="global-dedup" class="field-list"></div>
+            <p class="risk-note" id="dedup-warning" hidden>忽略全部参数会把 ?id=1 和 ?id=2 视为同一页。建议先查看重复项，或为这类网站选择「完整网址」。</p>
+            <div class="group-rule-heading"><h3>标签组</h3><button id="add-group-rule" type="button" class="secondary-button">添加标签组</button></div>
+            <p class="small muted">单独设置的组只与同名组去重。删除该规则后恢复跟随网站或全局设置。</p>
+            <datalist id="group-names"></datalist>
+            <div id="group-fields" class="field-list"></div>
             <div id="dedup-fields" class="field-list"></div>
-            <p class="small muted">网站填写完整来源，例如 https://ata.atatech.org；参数名可用逗号分隔。其他参数和 # 片段仍参与比较。</p>
+            <p class="small muted">网站来源包含协议和域名，如 https://ata.atatech.org。自定义参数名用逗号分隔。</p>
             <details class="tool-details">
               <summary>比较两个网址</summary>
               <div class="details-body">
+                <label>测试标签组<input id="compare-group" list="group-names" placeholder="留空按网站或全局规则比较"></label>
                 <label>第一个网址<input id="compare-a" type="url" placeholder="https://example.com/article?spm=1"></label>
                 <label>第二个网址<input id="compare-b" type="url" placeholder="https://example.com/article?spm=2"></label>
                 <output id="compare-result" aria-live="polite">使用当前表单中的规则进行本地预览</output>
               </div>
             </details>
+            <div class="actions"><button id="save-matching" class="primary" type="button">保存入口与去重规则</button></div>
           </section>
 
           <section id="workspaces" class="tool-section wide" aria-labelledby="workspaces-title">

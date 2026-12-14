@@ -90,7 +90,7 @@
             <div class="section-heading">
               <div>
                 <h2 id="rules-title">匹配规则</h2>
-                <p>没有匹配时保持原组；规则按最长前缀优先。</p>
+                <p>优先匹配最长前缀，未匹配时保留原组。同名组共用去重方式，单独设置后只在同名组内去重。</p>
               </div>
               <div class="heading-actions">
                 <button id="fill-examples" class="secondary-button" type="button">填入示例</button>
@@ -147,7 +147,7 @@
             <input class="rule-enabled" type="checkbox" aria-label="启用此规则">
             <span>启用</span>
           </label>
-          <button class="delete-rule icon-button" type="button" aria-label="删除规则" title="删除规则">×</button>
+
         </div>
         <div class="rule-fields">
           <label class="field prefix-field">
@@ -165,6 +165,32 @@
               <select class="rule-color"></select>
             </span>
           </label>
+          <label class="field dedup-field">
+            <span>组内去重</span>
+            <select class="rule-dedup">
+              <option value="inherit">跟随网站或全局</option>
+              <option value="full">完整网址</option>
+              <option value="all">忽略全部参数</option>
+              <option value="custom">忽略指定参数</option>
+            </select>
+          </label>
+        </div>
+        <button class="delete-rule icon-button" type="button" aria-label="删除规则" title="删除规则">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="1.8" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/></svg>
+        </button>
+        <div class="rule-options">
+          <label class="field param-field" hidden>
+            <span>忽略的参数名（用逗号分隔）</span>
+            <input class="rule-params" type="text" placeholder="spm, utm_source">
+          </label>
+          <p class="query-warning" hidden>忽略全部参数会合并仅 id 等参数不同的页面。</p>
+          <details class="path-details">
+            <summary>排除路径<span class="path-count"></span></summary>
+            <label class="field exclusion-field">
+              <span>每行一个路径，以 / 开头</span>
+              <textarea class="rule-exclusions" rows="2" placeholder="/login&#10;/settings"></textarea>
+            </label>
+          </details>
         </div>
       </article>
     </template>

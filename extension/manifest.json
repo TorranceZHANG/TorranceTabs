@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "TorranceTabs · 标签管理",
-  "version": "1.8.1",
+  "version": "1.8.4",
   "minimum_chrome_version": "110",
   "description": "自动分组、实时标签搜索、可选侧栏、可预览去重、工作区历史与按需配置同步。",
   "permissions": [
@@ -36,7 +36,7 @@
         "default": "Alt+Shift+D",
         "mac": "Command+Shift+Y"
       },
-      "description": "一键清理重复标签页（相同完整网址保留一份）"
+      "description": "一键清理重复标签页（按已保存的去重规则保留一份）"
     },
     "favorite-1": {
       "suggested_key": {

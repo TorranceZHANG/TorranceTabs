@@ -240,3 +240,40 @@ test('新privileged消息只允许可信扩展页面，content script不能导�
   assert.equal((await discard({ id: 'integration', url: 'https://example.com/page', tab: { id: 1 } })).ok, false);
   assert.deepEqual(await discard({ id: 'integration', url: 'chrome-extension://integration/tools.html' }), { ok: true, discarded: 0 });
 });
+
+test('点击清理和快捷键都读取已保存的全局模式，提醒关闭也可主动清理', async t => {
+  const { state, api } = await fixture(t);
+  const read = api.storage.local.get;
+  api.storage.local.get = async defaults => {
+    const data = await read(defaults);
+    data.settings.duplicatePromptEnabled = false;
+    data.library = { schemaVersion: 1, revision: 1, favorites: [null, null, null], workspaces: [],
+      dedupRules: [{ origin: '*', mode: 'all', ignoreParams: [] }] };
+    return data;
+  };
+  state.tabs.get(1).active = true;
+  state.tabs.get(2).url = URL + '?from=panel';
+  const result = await new Promise(resolve => api.runtime.onMessage.emit(
+    { type: 'DEDUPLICATE_TABS' }, { id: 'integration', url: api.runtime.getURL('quick.html') }, resolve));
+  assert.equal(result.closed, 1);
+  assert.deepEqual([...state.tabs.keys()], [1]);
+  state.tabs.set(3, { id: 3, url: URL + '?from=shortcut', windowId: 1, groupId: -1 });
+  api.commands.onCommand.emit('deduplicate-tabs');
+  await settle();
+  assert.deepEqual(state.calls.filter(call => call.type === 'remove').map(call => call.id), [2, 3]);
+});
+
+test('分组设置的去重选项通过后台和前缀一次写入', async t => {
+  const { state, api } = await fixture(t);
+  const { settings } = await api.storage.local.get(null);
+  const overrides = [{ group: '工作', mode: 'custom', ignoreParams: ['spm'] }];
+  const groupEdit = { baseSettings: settings, baseGroups: [], overrides };
+  const result = await new Promise(resolve => api.runtime.onMessage.emit(
+    { type: 'SAVE_SETTINGS', settings, groupEdit },
+    { id: 'integration', url: 'chrome-extension://integration/settings.html' }, resolve));
+  assert.equal(result.ok, true);
+  const writes = state.calls.filter(call => call.type === 'local-set');
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].values.settings.rules[0].group, '工作');
+  assert.deepEqual(writes[0].values.library.dedupRules, overrides);
+});

@@ -1,4 +1,4 @@
-import { canonicalUrl } from './url-identity.js';
+import { canonicalUrl, duplicateKey } from './url-identity.js';
 import { normalizeDuplicateAllowlist } from './duplicate-policy.js';
 
 const PREVIEW_KEY = 'deduplicationPreviewTokens';
@@ -8,7 +8,7 @@ function urlKey(tab, rules = []) {
   if (!tab || typeof tab.url !== 'string' || tab.incognito || !Number.isInteger(tab.id) || tab.id < 0) return null;
   try {
     const url = new URL(tab.url);
-    return ['http:', 'https:'].includes(url.protocol) ? canonicalUrl(tab.url, rules) : null;
+    return ['http:', 'https:'].includes(url.protocol) ? duplicateKey(tab.url, rules, tab.dedupGroup) : null;
   } catch { return null; }
 }
 
@@ -148,7 +148,9 @@ export function createDeduplicator(api, options = {}) {
     let group;
     try { group = groups ? groups.find(item => item.id === tab.groupId) : await api.tabGroups.get(tab.groupId); }
     catch { return false; }
-    return group && group.windowId === tab.windowId && group.shared !== true;
+    if (!group || group.windowId !== tab.windowId || group.shared === true) return false;
+    tab.dedupGroup = group.title || null;
+    return true;
   }
 
   async function readSafe(id, rules, allowlist) {
@@ -180,8 +182,8 @@ export function createDeduplicator(api, options = {}) {
       if (group.length < 2) continue;
       group.sort((a, b) => compareTabs(a, b, focusedWindowId));
       const snapshots = group.map(snapshotTab);
-      result.push({ id: crypto.randomUUID(), url: key, keeperId: snapshots[0].id, tabs: snapshots,
-        reason: snapshots.some(tab => tab.url !== key) ? 'ignored-parameters' : 'exact-url' });
+      result.push({ id: crypto.randomUUID(), key, url: canonicalUrl(group[0].url, rules, group[0].dedupGroup), keeperId: snapshots[0].id, tabs: snapshots,
+        reason: snapshots.some(tab => tab.url !== snapshots[0].url) ? 'ignored-parameters' : 'exact-url' });
     }
     const createdAt = now();
     return { scope, focusedWindowId, rules, allowlist, buckets: result,
@@ -210,7 +212,7 @@ export function createDeduplicator(api, options = {}) {
     const token = await storePlan(plan);
     const count = plan.buckets.reduce((total, bucket) => total + bucket.tabs.length - 1, 0);
     return { token,
-      buckets: plan.buckets.map(bucket => ({ ...bucket, tabs: bucket.tabs.map(publicTab) })),
+      buckets: plan.buckets.map(bucket => ({ id: bucket.id, url: bucket.url, keeperId: bucket.keeperId, reason: bucket.reason, tabs: bucket.tabs.map(publicTab) })),
       summary: { buckets: plan.buckets.length, duplicates: count, ...scope },
       expiresAt: plan.expiresAt };
   }
@@ -275,11 +277,11 @@ export function createDeduplicator(api, options = {}) {
       const duplicates = bucket.tabs.filter(tab => tab.id !== keeperId);
       for (const original of duplicates) {
         const candidate = await readSafe(original.id, plan.rules, plan.allowlist);
-        if (!candidate || !unchanged(candidate, original, bucket.url, plan.rules)) continue;
+        if (!candidate || !unchanged(candidate, original, bucket.key, plan.rules)) continue;
         const survivor = await readSafe(keeper.id, plan.rules, plan.allowlist);
-        if (!survivor || !unchanged(survivor, keeper, bucket.url, plan.rules)) break;
+        if (!survivor || !unchanged(survivor, keeper, bucket.key, plan.rules)) break;
         const latest = await readSafe(original.id, plan.rules, plan.allowlist);
-        if (!latest || !unchanged(latest, original, bucket.url, plan.rules)) continue;
+        if (!latest || !unchanged(latest, original, bucket.key, plan.rules)) continue;
         if (!(await focusUnchanged(plan.focusedWindowId))) break;
         if (journal) {
           try {
@@ -288,17 +290,17 @@ export function createDeduplicator(api, options = {}) {
           } catch { failedRequests.add(original.id); continue; }
         }
         const keeperAfterJournal = await readSafe(keeper.id, plan.rules, plan.allowlist);
-        if (!keeperAfterJournal || !unchanged(keeperAfterJournal, keeper, bucket.url, plan.rules)) continue;
+        if (!keeperAfterJournal || !unchanged(keeperAfterJournal, keeper, bucket.key, plan.rules)) continue;
         if (!(await focusUnchanged(plan.focusedWindowId))) continue;
         // A preview authorizes only the exact rule/allowlist snapshot it showed.
         // Re-read it after journal.prepare and before every remove; a changed or
         // unreadable policy stops the whole fixed plan without retrying.
         if (!(await policyUnchanged(plan))) break outer;
         const keeperAfterPolicy = await readSafe(keeper.id, plan.rules, plan.allowlist);
-        if (!keeperAfterPolicy || !unchanged(keeperAfterPolicy, keeper, bucket.url, plan.rules)) continue;
+        if (!keeperAfterPolicy || !unchanged(keeperAfterPolicy, keeper, bucket.key, plan.rules)) continue;
         if (!(await focusUnchanged(plan.focusedWindowId))) continue;
         const afterJournal = await readSafe(original.id, plan.rules, plan.allowlist);
-        if (!afterJournal || !unchanged(afterJournal, original, bucket.url, plan.rules)) continue;
+        if (!afterJournal || !unchanged(afterJournal, original, bucket.key, plan.rules)) continue;
         requested.add(original.id);
         try { await api.tabs.remove(original.id); }
         catch { failedRequests.add(original.id); }

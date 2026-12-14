@@ -17,7 +17,7 @@ let configurationPending = false;
 async function withConfigurationLock(task) {
   if (configurationPending) throw Error('正在保存或导入配置，请稍后再试。');
   configurationPending = true;
-  const controls = [...document.querySelectorAll('#favorites input, #favorites button, #matching input, #matching button, #backup input, #backup select, #backup button')];
+  const controls = [...document.querySelectorAll('#favorites input, #favorites button, #matching input, #matching select, #matching button, #backup input, #backup select, #backup button')];
   const previous = controls.map(control => control.disabled);
   controls.forEach(control => { control.disabled = true; });
   try { return await task(); }
@@ -88,22 +88,53 @@ function favoritesFromForm() {
   });
 }
 function rulesFromForm() {
-  return normalizeDedupRules([...$('#dedup-fields').children].map(row => {
-    const [origin, params] = row.querySelectorAll('input');
-    return { origin: origin.value.trim(), ignoreParams: params.value.split(/[,，\s]+/).filter(Boolean) };
-  }));
+  const rows = [...document.querySelectorAll('#matching .rule-row')];
+  if (!$('#global-dedup select')) throw Error('请先重新读取去重规则。');
+  return normalizeDedupRules(rows.map(row => {
+    const site = row.querySelector('input[type=url]');
+    const group = row.querySelector('[list=group-names]');
+    const origin = site ? site.value.trim() : '*';
+    if (site && origin === '*') throw Error('请在网站规则中填写具体的网站来源。');
+    const mode = row.querySelector('select').value;
+    const ignoreParams = mode === 'custom'
+      ? row.querySelector('.parameter-list input').value.split(/[,，\s]+/).filter(Boolean) : [];
+    return group ? { group: group.value.trim(), mode, ignoreParams } : { origin, mode, ignoreParams };
+  }).filter(rule => rule.origin !== '*' || rule.mode !== 'full'));
 }
 function appendRule(rule = { origin: '', ignoreParams: [] }) {
+  const global = rule.origin === '*';
+  const grouped = Object.hasOwn(rule, 'group');
   const row = element('div', undefined, 'rule-row');
-  row.append(field('网站来源', rule.origin, 'url', 'https://ata.atatech.org'),
-    field('忽略的参数', rule.ignoreParams.join(', '), 'text', 'spm'));
-  const remove = element('button', '×', 'mini danger');
-  remove.type = 'button';
-  remove.setAttribute('aria-label', '删除此网站去重规则');
-  remove.addEventListener('click', () => { row.remove(); markDirty(); });
-  row.append(remove);
-  row.addEventListener('input', markDirty);
-  $('#dedup-fields').append(row);
+  const label = element('label', global ? '全局模式' : grouped ? '本组模式' : '本站模式');
+  const select = element('select');
+  for (const [value, title] of [['full', '完整网址'], ['all', '忽略全部参数'], ['custom', '忽略指定参数']]) {
+    const option = element('option', title);
+    option.value = value;
+    select.append(option);
+  }
+  select.value = rule.mode ?? 'custom';
+  label.append(select);
+  const params = field('忽略的参数', rule.ignoreParams.join(', '), 'text', 'spm, utm_source');
+  params.className = 'parameter-list';
+  params.hidden = select.value !== 'custom';
+  if (grouped) {
+    const name = field('标签组名', rule.group, 'text', '选择或输入组名');
+    name.querySelector('input').setAttribute('list', 'group-names');
+    row.append(name);
+  } else if (!global) row.append(field('网站来源', rule.origin, 'url', 'https://ata.atatech.org'));
+  row.append(label, params);
+  if (!global) {
+    const remove = element('button', '×', 'mini danger');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', grouped ? '删除此标签组去重规则' : '删除此网站去重规则');
+    remove.addEventListener('click', () => { row.remove(); markDirty(); });
+    row.append(remove);
+  }
+  row.addEventListener('input', () => {
+    params.hidden = select.value !== 'custom';
+    markDirty();
+  });
+  $(global ? '#global-dedup' : grouped ? '#group-fields' : '#dedup-fields').append(row);
 }
 function renderForms() {
   const container = $('#favorite-fields');
@@ -126,8 +157,11 @@ function renderForms() {
     row.addEventListener('input', markDirty);
     container.append(row);
   }
+  $('#group-fields').replaceChildren();
   $('#dedup-fields').replaceChildren();
-  library.dedupRules.forEach(appendRule);
+  $('#global-dedup').replaceChildren();
+  appendRule(library.dedupRules.find(rule => rule.origin === '*') || { origin: '*', mode: 'full', ignoreParams: [] });
+  library.dedupRules.filter(rule => rule.origin !== '*').forEach(appendRule);
   formRevision = library.revision;
   formBase = preferencesSignature(library);
   dirty = false;
@@ -135,13 +169,15 @@ function renderForms() {
   updateComparison();
 }
 function updateComparison() {
+  $('#dedup-warning').hidden = ![...document.querySelectorAll('#matching select')].some(item => item.value === 'all');
   const a = $('#compare-a').value.trim();
   const b = $('#compare-b').value.trim();
   if (!a || !b) { $('#compare-result').textContent = '使用当前表单中的规则进行本地预览'; return; }
   try {
     const rules = rulesFromForm();
-    const first = canonicalUrl(a, rules);
-    const second = canonicalUrl(b, rules);
+    const group = $('#compare-group').value.trim();
+    const first = canonicalUrl(a, rules, group);
+    const second = canonicalUrl(b, rules, group);
     $('#compare-result').textContent = !first || !second ? '请输入有效的 HTTP(S) 网址。'
       : first === second ? '根据当前规则，这两个网址会视为重复。' : '根据当前规则，这两个网址分别保留。';
   } catch (error) { $('#compare-result').textContent = error.message; }
@@ -231,23 +267,40 @@ function showPreview(result) {
   if (result.conflicts?.length) {
     box.append(element('p', `发现 ${result.conflicts.length} 项冲突：`));
     const conflicts = element('ul');
-    result.conflicts.slice(0, 20).forEach(conflict => conflicts.append(element('li', typeof conflict === 'string' ? conflict : `${({ preferences: '外观偏好', duplicateAllowlist: '允许重复站点', settings: '分组设置', rules: '分组规则', favorites: '常用入口', dedupRules: '去重规则', readingList: '稍后读', workspaces: '工作区' })[conflict.section] || '配置'}：${conflict.key}`)));
+    result.conflicts.slice(0, 20).forEach(conflict => conflicts.append(element('li', typeof conflict === 'string' ? conflict : `${({ preferences: '外观偏好', duplicateAllowlist: '允许重复站点', settings: '分组设置', rules: '分组规则', favorites: '常用入口', dedupRules: '去重规则', readingList: '稍后读', workspaces: '工作区' })[conflict.section] || '配置'}：${conflict.section === 'dedupRules' && conflict.key === '*' ? '全局模式' : conflict.key}`)));
     box.append(conflicts);
   }
   box.append(element('p', '确认后才会写入。若其他页面修改了配置，请重新预览。', 'small muted'));
   box.hidden = false;
 }
-action($('#save-library'), () => withConfigurationLock(async () => {
+const saveLibrary = () => withConfigurationLock(async () => {
   await send('LIBRARY_SAVE', { favorites: favoritesFromForm(), dedupRules: rulesFromForm(), baseRevision: formRevision });
   await refresh({ forms: true });
   notify('常用入口与去重规则已保存。');
-}));
+});
+action($('#save-library'), saveLibrary);
+action($('#save-matching'), saveLibrary);
 action($('#reload'), async () => {
   if (dirty && !(await confirmAction({ title: '放弃未保存修改',
     message: '重新读取将放弃当前未保存的入口和去重规则修改。', confirmLabel: '放弃并重新读取', danger: true }))) return;
   await refresh({ forms: true });
   notify('已读取最新配置与恢复记录。');
 });
+async function suggestGroupNames() {
+  const [groups, { settings }] = await Promise.all([
+    chrome.tabGroups.query({}), chrome.storage.local.get({ settings: { rules: [] } }),
+  ]);
+  const names = new Set([...groups.filter(group => !group.shared).map(group => group.title),
+    ...settings.rules.map(rule => rule.group)]);
+  $('#group-names').replaceChildren(...[...names].filter(Boolean).map(name => element('option', name)));
+}
+void suggestGroupNames().catch(() => {}); // Free text remains available.
+$('#add-group-rule').addEventListener('click', () => {
+  appendRule({ group: '', mode: 'all', ignoreParams: [] });
+  $('#group-fields').lastElementChild.querySelector('input').focus();
+  markDirty();
+});
+$('#compare-group').addEventListener('input', updateComparison);
 $('#add-dedup-rule').addEventListener('click', () => { appendRule(); markDirty(); });
 $('#compare-a').addEventListener('input', updateComparison);
 $('#compare-b').addEventListener('input', updateComparison);

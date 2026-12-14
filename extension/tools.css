@@ -235,13 +235,21 @@ textarea:focus {
 
 .rule-row {
   display: grid;
-  grid-template-columns: minmax(180px, 1fr) minmax(150px, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) minmax(130px, .8fr) auto;
   gap: 8px;
   align-items: end;
   border-bottom: 1px solid var(--border);
   padding-bottom: 12px;
 }
 
+#global-dedup .rule-row { grid-template-columns: minmax(0, 1fr); }
+:is(#dedup-fields, #group-fields) .parameter-list { grid-column: 1 / -1; }
+:is(#dedup-fields, #group-fields) .mini { grid-column: 3; grid-row: 1; }
+.group-rule-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 16px 0 8px; }
+#group-fields:not(:empty) { margin-top: 12px; }
+#dedup-fields:not(:empty) { border-top: 1px solid var(--border); padding-top: 16px; }
+#matching .actions { margin-top: 16px; }
+#dedup-warning { margin-bottom: 16px; }
 .rule-row:last-child {
   border-bottom: 0;
   padding-bottom: 0;
@@ -514,7 +522,7 @@ output {
     grid-column: 1;
   }
 
-  .rule-row .mini {
+  :is(#dedup-fields, #group-fields) .mini {
     grid-column: 2;
     grid-row: 1 / span 2;
   }

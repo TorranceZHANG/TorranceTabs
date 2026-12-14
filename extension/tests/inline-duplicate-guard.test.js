@@ -523,3 +523,56 @@ test('聚焦后权限、开关、policy或源目标稳定性变化时终检保�
     assert.equal(current.state.calls.some(call => call.type === 'remove'), false, change);
   }
 });
+
+test('全局忽略查询时提醒使用原始目标，站点完整模式可阻止提醒', async () => {
+  const global = { origin: '*', mode: 'all', ignoreParams: [] };
+  const tabs = [{ id: 1, url: URL }, { id: 2, url: 'https://example.com/page?q=2#part' }];
+  const current = fixture(tabs);
+  current.state.local.library = { dedupRules: [global] };
+  await current.start();
+  assert.equal(current.state.overlays.has(2), true);
+  await current.guard.chooseInline(current.message(), current.sender());
+  assert.equal(current.state.tabs.get(1).url, URL);
+  assert.equal(current.state.tabs.has(2), false);
+  const full = fixture(tabs);
+  full.state.local.library = { dedupRules: [global, { origin: 'https://example.com', mode: 'full', ignoreParams: [] }] };
+  assert.equal(await full.guard.created({ id: 2 }), false);
+});
+
+test('仅对新页预判组，暂停时不预测，聚焦后组名变化不关闭', async () => {
+  for (const paused of [false, true]) {
+    const { state, api, guard, start, message, sender } = fixture([
+      { id: 1, url: URL, groupId: 7 }, { id: 2, url: URL.replace('q=1', 'q=2') },
+    ], { policy: { isGroupingPaused: async () => paused } });
+    state.local.library = { dedupRules: [{ group: 'Work', mode: 'all', ignoreParams: [] }] };
+    state.local.settings = { enabled: true, duplicatePromptEnabled: true,
+      rules: [{ prefix: 'https://example.com/', group: 'Work', color: 'blue', enabled: true }] };
+    state.groups.set(7, { id: 7, windowId: 1, title: 'Work' });
+    api.tabGroups.query = async () => [...state.groups.values()];
+    if (paused) assert.equal(await guard.created({ id: 2 }), false);
+    else await start();
+    await settle();
+    assert.equal(state.overlays.has(2), !paused);
+    if (paused) continue;
+    state.onFocus = () => { state.groups.get(7).title = 'Other'; };
+    await assert.rejects(guard.chooseInline(message(), sender()));
+    assert.ok(state.tabs.has(2));
+  }
+});
+
+test('最后一次文档确认期间来源或目标改组名均保留新标签', async () => {
+  for (const changed of [7, 8]) {
+    const { state, start, guard, sender, message, record } = fixture([
+      { id: 1, url: URL, groupId: 7 }, { id: 2, url: URL.replace('q=1', 'q=2'), groupId: 8 },
+    ]);
+    for (const id of [7, 8]) state.groups.set(id, { id, title: 'Work', windowId: 1 });
+    state.local.library = { dedupRules: [{ group: 'Work', mode: 'all', ignoreParams: [] }] };
+    await start();
+    state.onMessage = (id, msg) => {
+      if (msg.type === 'INLINE_DUPLICATE_PING' && record()[1].phase === 'closing') state.groups.get(changed).title = 'Other';
+    };
+    await assert.rejects(guard.chooseInline(message(), sender()));
+    assert.equal(state.groups.get(changed).title, 'Other');
+    assert.ok(state.tabs.has(2));
+  }
+});

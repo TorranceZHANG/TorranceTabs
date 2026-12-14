@@ -1,7 +1,7 @@
-import { DEFAULT_SETTINGS, validateSettings } from './rules.js';
+import { DEFAULT_SETTINGS, validateSettings, findRule } from './rules.js';
 import { createPopupDuplicateGuard } from './popup-duplicate-guard.js';
 import { DEFAULT_LIBRARY } from './library-schema.js';
-import { canonicalUrl } from './url-identity.js';
+import { duplicateKey, normalizeDedupRules } from './url-identity.js';
 import { DEFAULT_PREFERENCES, validatePreferences } from './preferences.js';
 
 const STATE_KEY = 'inlineDuplicateState';
@@ -62,7 +62,7 @@ export function createInlineDuplicateGuard(api, onReleased = () => {}, options =
     } catch { return false; }
   }
 
-  async function sourceAvailable(record, allowPending = false) {
+  async function sourceAvailable(record, allowPending = false, identity = null) {
     const tab = await getTab(record.source.id);
     const stable = current => allowPending
       ? destination(current) === record.url
@@ -70,6 +70,7 @@ export function createInlineDuplicateGuard(api, onReleased = () => {}, options =
     if (!tab || !stable(tab)
       || tab.windowId !== record.source.windowId || (tab.groupId ?? -1) !== record.source.groupId
       || !(await eligible(tab))) return null;
+    if (identity && await tabIdentity(tab, record.url, identity.rules, true) !== identity.key) return null;
     // Eligibility checks yield on window/group reads. Finish with a fresh raw
     // tab snapshot so a same-URL reload cannot hide behind the earlier check.
     const current = await getTab(record.source.id);
@@ -79,9 +80,10 @@ export function createInlineDuplicateGuard(api, onReleased = () => {}, options =
       ? current : null;
   }
 
-  async function targetAvailable(id, url) {
+  async function targetAvailable(id, url, identity = null) {
     const tab = await getTab(id);
     if (tab?.url !== url || tab.pendingUrl || tab.status === 'loading' || !(await eligible(tab))) return null;
+    if (identity && await tabIdentity(tab, url, identity.rules) !== identity.key) return null;
     const current = await getTab(id);
     return current?.url === url && !current.pendingUrl && current.status !== 'loading'
       && current.windowId === tab.windowId && (current.groupId ?? -1) === (tab.groupId ?? -1)
@@ -90,17 +92,40 @@ export function createInlineDuplicateGuard(api, onReleased = () => {}, options =
   }
 
   async function dedupRules() {
-    try { return (await api.storage.local.get({ library: DEFAULT_LIBRARY })).library?.dedupRules || []; }
-    catch { return []; }
+    const { library } = await api.storage.local.get({ library: DEFAULT_LIBRARY });
+    return normalizeDedupRules(library?.dedupRules || []);
+  }
+
+  async function tabIdentity(tab, url, rules, predict = false) {
+    if (!tab) return null;
+    if (!rules.some(rule => rule.group)) return duplicateKey(url, rules);
+    let title;
+    if (tab.groupId >= 0) {
+      const group = await api.tabGroups.get(tab.groupId);
+      if (!group || group.shared || group.windowId !== tab.windowId) return null;
+      title = group.title;
+    } else if (predict && !(await policy?.isGroupingPaused?.(tab))) {
+      const { settings } = await api.storage.local.get({ settings: DEFAULT_SETTINGS });
+      const config = validateSettings(settings);
+      if (config.enabled) title = findRule(url, config.rules)?.group;
+      if (title) {
+        const named = (await api.tabGroups.query({ windowId: tab.windowId })).filter(group => group.title === title);
+        if (named.length && named.every(group => group.shared)) return null;
+      }
+    }
+    return duplicateKey(url, rules, title);
   }
 
   async function matches(url, sourceId, state, rules = []) {
-    const key = canonicalUrl(url, rules);
+    const key = await tabIdentity(await getTab(sourceId), url, rules, true);
+    if (!key) return [];
     const result = [];
     for (const tab of await api.tabs.query({ windowType: 'normal' })) {
-      if (tab.id === sourceId || canonicalUrl(tab.url, rules) !== key || tab.pendingUrl || tab.status === 'loading'
+      if (tab.id === sourceId || !http(tab.url) || tab.pendingUrl || tab.status === 'loading'
         || state.watch[tab.id]?.stage === 'prompt') continue;
-      if (await eligible(tab)) result.push(tab);
+      if (new URL(tab.url).origin !== new URL(url).origin || !(await eligible(tab))) continue;
+      try { if (await tabIdentity(tab, tab.url, rules) === key) result.push(tab); }
+      catch { /* The target group may have disappeared. */ }
     }
     return result.sort((a, b) => Number(Boolean(b.active)) - Number(Boolean(a.active)) || a.id - b.id);
   }
@@ -153,7 +178,8 @@ export function createInlineDuplicateGuard(api, onReleased = () => {}, options =
     record.phase = 'shown';
     await save(state);
     try {
-      if (!(await sourceAvailable(record))) throw Error('Source changed');
+      if (!(await sourceAvailable(record)) || !(await promptStillEnabled(record, record.targetId, record.targetUrl))
+        || !(await targetAvailable(record.targetId, record.targetUrl))) throw Error('Source or target changed');
       const response = await api.tabs.sendMessage(record.source.id, { type: 'INLINE_DUPLICATE_SHOW', token,
         url: record.url, title: record.title, count: record.count, preferences: await preferences() },
       { documentId: record.documentId });
@@ -272,14 +298,15 @@ export function createInlineDuplicateGuard(api, onReleased = () => {}, options =
     return { state, record };
   }
 
-  async function promptStillEnabled(record, expectedTargetUrl) {
+  async function promptStillEnabled(record, targetId, expectedTargetUrl) {
     try {
       const { settings = DEFAULT_SETTINGS } = await api.storage.local.get({ settings: DEFAULT_SETTINGS });
       if (!validateSettings(settings).duplicatePromptEnabled || !(await allowed(record.url))
         || await promptPaused(record.url)) return false;
       const rules = await dedupRules();
-      const sourceKey = canonicalUrl(record.url, rules);
-      return sourceKey !== null && sourceKey === canonicalUrl(expectedTargetUrl, rules);
+      const sourceKey = await tabIdentity(await getTab(record.source.id), record.url, rules, true);
+      return sourceKey !== null && sourceKey === await tabIdentity(await getTab(targetId), expectedTargetUrl, rules)
+        ? { rules, key: sourceKey } : null;
     } catch { return false; }
   }
 
@@ -303,13 +330,12 @@ export function createInlineDuplicateGuard(api, onReleased = () => {}, options =
       await api.windows.update(focused.windowId, { focused: true });
       record.phase = 'closing';
       await save(state);
-      if (!(await promptStillEnabled(record, expectedTargetUrl))
-        || !(await targetAvailable(existing.id, expectedTargetUrl))
-        || !(await ping(record, token))) throw Error('网页、提醒策略或权限已经变化，已保留新标签。');
+      const identity = await ping(record, token) && await promptStillEnabled(record, existing.id, expectedTargetUrl);
+      if (!identity || !(await targetAvailable(existing.id, expectedTargetUrl, identity))) throw Error('网页、提醒策略或权限已经变化，已保留新标签。');
       // This is deliberately the final awaited check before remove. It includes
       // a fresh raw snapshot after window/group checks and rejects reloads even
       // when pendingUrl equals the committed URL.
-      if (!(await sourceAvailable(record))) throw Error('网页已经变化，已保留新标签。');
+      if (!(await sourceAvailable(record, false, identity))) throw Error('网页已经变化，已保留新标签。');
       const removal = api.tabs.remove(record.source.id).then(() => null, error => error);
       return { removal, token, sourceId: record.source.id };
     } catch (error) {
